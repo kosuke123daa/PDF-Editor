@@ -16,19 +16,39 @@ import {
   rectSortingStrategy,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { FileUp, Download, Trash2, GripVertical, Loader2, FileImage, FileText } from 'lucide-react'
+import { FileUp, Download, Trash2, GripVertical, Loader2, FileImage, FileText, Contrast } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { generatePreviews, buildPdf, type FileItem, type PageEntry } from '@/lib/pdfUtils'
+import {
+  cssFilterFor,
+  DEFAULT_THRESHOLD,
+  MAX_THRESHOLD,
+  MIN_THRESHOLD,
+  type ColorMode,
+} from '@/lib/monochrome'
+
+const COLOR_MODES: { value: ColorMode; label: string }[] = [
+  { value: 'color', label: 'Color' },
+  { value: 'grayscale', label: 'Grayscale' },
+  { value: 'bw', label: 'B&W' },
+]
+
+const FILE_SUFFIX: Record<ColorMode, string> = {
+  color: '',
+  grayscale: '-grayscale',
+  bw: '-bw',
+}
 
 type SortablePageCardProps = {
   entry: PageEntry
   index: number
+  filter?: string
   onRemove: () => void
 }
 
-function SortablePageCard({ entry, index, onRemove }: SortablePageCardProps) {
+function SortablePageCard({ entry, index, filter, onRemove }: SortablePageCardProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: `${entry.fileId}-${entry.pageIndex}`,
   })
@@ -67,6 +87,7 @@ function SortablePageCard({ entry, index, onRemove }: SortablePageCardProps) {
           src={entry.preview}
           alt={`Page ${index + 1}`}
           className="object-contain w-full h-full"
+          style={{ filter }}
           draggable={false}
         />
       </div>
@@ -83,6 +104,9 @@ export default function App() {
   const [pageOrder, setPageOrder] = useState<PageEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [buildingPdf, setBuildingPdf] = useState(false)
+  const [buildProgress, setBuildProgress] = useState(0)
+  const [colorMode, setColorMode] = useState<ColorMode>('color')
+  const [threshold, setThreshold] = useState(DEFAULT_THRESHOLD)
   const [dragOver, setDragOver] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -161,16 +185,22 @@ export default function App() {
     setPageOrder([])
   }
 
+  const monoSettings = { mode: colorMode, threshold }
+  const previewFilter = cssFilterFor(monoSettings)
+
   const downloadPdf = async () => {
     if (pageOrder.length === 0) return
     setBuildingPdf(true)
+    setBuildProgress(0)
     try {
-      const bytes = await buildPdf(files, pageOrder)
+      const bytes = await buildPdf(files, pageOrder, monoSettings, completed =>
+        setBuildProgress(completed)
+      )
       const blob = new Blob([bytes as unknown as ArrayBuffer], { type: 'application/pdf' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = 'merged.pdf'
+      a.download = `merged${FILE_SUFFIX[colorMode]}.pdf`
       a.click()
       URL.revokeObjectURL(url)
     } finally {
@@ -206,7 +236,7 @@ export default function App() {
             className="gap-2"
           >
             {buildingPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-            Download PDF
+            {buildingPdf && totalPages > 0 ? `${buildProgress} / ${totalPages}` : 'Download PDF'}
           </Button>
         </div>
       </header>
@@ -248,6 +278,51 @@ export default function App() {
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-xl border bg-white px-4 py-3">
+          <div className="flex items-center gap-2 text-sm font-medium text-gray-700">
+            <Contrast className="w-4 h-4 text-gray-500" />
+            Output color
+          </div>
+
+          <div className="inline-flex rounded-md border bg-gray-50 p-0.5">
+            {COLOR_MODES.map(mode => (
+              <button
+                key={mode.value}
+                onClick={() => setColorMode(mode.value)}
+                className={cn(
+                  'px-3 py-1.5 text-sm rounded transition-colors',
+                  colorMode === mode.value
+                    ? 'bg-primary text-primary-foreground shadow-sm'
+                    : 'text-gray-600 hover:bg-gray-200'
+                )}
+              >
+                {mode.label}
+              </button>
+            ))}
+          </div>
+
+          {colorMode === 'bw' && (
+            <label className="flex items-center gap-2 text-sm text-gray-600">
+              Threshold
+              <input
+                type="range"
+                min={MIN_THRESHOLD}
+                max={MAX_THRESHOLD}
+                value={threshold}
+                onChange={e => setThreshold(Number(e.target.value))}
+                className="w-40 accent-primary"
+              />
+              <span className="w-8 text-right tabular-nums">{threshold}</span>
+            </label>
+          )}
+
+          {colorMode !== 'color' && (
+            <p className="basis-full text-xs text-gray-500 sm:basis-auto sm:ml-auto sm:text-right">
+              Pages are rasterized at 150 DPI on export, so text is no longer selectable.
+            </p>
+          )}
+        </div>
+
         {pageOrder.length > 0 && (
           <div>
             <p className="text-sm text-gray-500 mb-3">
@@ -265,6 +340,7 @@ export default function App() {
                       key={`${entry.fileId}-${entry.pageIndex}`}
                       entry={entry}
                       index={index}
+                      filter={previewFilter}
                       onRemove={() => removePage(index)}
                     />
                   ))}
